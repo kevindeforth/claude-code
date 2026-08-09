@@ -3,13 +3,25 @@ set -euo pipefail
 
 IMAGE=claude-dev-sandbox
 BUILD=false
+SWISS_DATA=false
 CONTAINER_NAME="claude-sandbox-$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/-*$//')"
 
 for arg in "$@"; do
-    if [[ "$arg" == "--build" ]]; then
-        BUILD=true
-    fi
+    case "$arg" in
+        --build) BUILD=true ;;
+        --swiss-data) SWISS_DATA=true ;;
+    esac
 done
+
+# Passed as argv rather than an env var: the firewall script runs under sudo,
+# which strips the environment, and preserving it would need a SETENV: on the
+# root rule in /etc/sudoers.d/node-firewall. A plain string rather than a bash
+# array because "${arr[*]}" on an empty array trips set -u on bash 3.2, which
+# is what a stock macOS host still ships.
+FIREWALL_ARGS=""
+if [[ "$SWISS_DATA" == true ]]; then
+    FIREWALL_ARGS=" --swiss-data"
+fi
 
 if [[ "$BUILD" == true ]]; then
     docker build \
@@ -66,4 +78,4 @@ docker run --rm -it \
     -v "${CONTAINER_NAME}-nix":/nix \
     -w /workspace \
     "$IMAGE" \
-    zsh -c 'sudo /usr/local/bin/init-firewall.sh && sudo /usr/local/bin/init-docker.sh; exec zsh'
+    zsh -c "sudo /usr/local/bin/init-firewall.sh$FIREWALL_ARGS && sudo /usr/local/bin/init-docker.sh; exec zsh"

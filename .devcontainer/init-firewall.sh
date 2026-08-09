@@ -2,6 +2,17 @@
 set -euo pipefail # Exit on error, undefined vars, and pipeline failures
 IFS=$'\n\t'       # Stricter word splitting
 
+# Opt-in host groups, passed through by run-sandbox.sh. Parsed before the flush
+# below: exiting after it would leave a previous run's DROP policies in place
+# with no ACCEPT rules, which locks the container out of the network entirely.
+SWISS_DATA=false
+for arg in "$@"; do
+    case "$arg" in
+        --swiss-data) SWISS_DATA=true ;;
+        *) echo "ERROR: unknown argument: $arg" >&2; exit 1 ;;
+    esac
+done
+
 # 1. Extract Docker DNS info BEFORE any flushing
 DOCKER_DNS_RULES=$(iptables-save -t nat | grep "127\.0\.0\.11" || true)
 
@@ -66,40 +77,60 @@ while read -r cidr; do
 done < <(echo "$gh_ranges" | jq -r '(.web + .api + .git)[]' | aggregate -q)
 
 # Resolve and add other allowed domains
-for domain in \
-    "registry.npmjs.org" \
-    "api.anthropic.com" \
-    "downloads.claude.ai" \
-    "sentry.io" \
-    "statsig.anthropic.com" \
-    "statsig.com" \
-    "pypi.org" \
-    "files.pythonhosted.org" \
-    "crates.io" \
-    "index.crates.io" \
-    "static.crates.io" \
-    "static.rust-lang.org" \
-    "cache.nixos.org" \
-    "registry-1.docker.io" \
-    "auth.docker.io" \
-    "production.cloudflare.docker.com" \
-    "production.cloudfront.docker.com" \
-    `# resw: Swiss GTFS feed, geocoding, OSM extract` \
-    "data.opentransportdata.swiss" \
-    "opentransportdata.swiss" \
-    "api3.geo.admin.ch" \
-    "planet.osm.ch" \
-    `# The feed permalink 302s to presigned R2 storage, which serves the actual` \
-    `# zip. A wildcard is impossible here and also unnecessary: ipset matches on` \
-    `# IP, every *.eu.r2 name resolves to one anycast pool and the apex plus all` \
-    `# other regions to a second, so these two entries cover any account id.` \
-    "83025b28472d6aa2bf5ae59f3724aa78.eu.r2.cloudflarestorage.com" \
-    "r2.cloudflarestorage.com" \
-    `# resw, non-blocking: OJP journey planner, bulk geo, older feeds, spec PDF` \
-    "api.opentransportdata.swiss" \
-    "data.geo.admin.ch" \
-    "archive.opentransportdata.swiss" \
-    "www.oev-info.ch"; do
+domains=(
+    "registry.npmjs.org"
+    "api.anthropic.com"
+    "downloads.claude.ai"
+    "sentry.io"
+    "statsig.anthropic.com"
+    "statsig.com"
+    "pypi.org"
+    "files.pythonhosted.org"
+    "crates.io"
+    "index.crates.io"
+    "static.crates.io"
+    "static.rust-lang.org"
+    "cache.nixos.org"
+    "registry-1.docker.io"
+    "auth.docker.io"
+    "production.cloudflare.docker.com"
+    "production.cloudfront.docker.com"
+)
+
+# Opt-in group, enabled by run-sandbox.sh --swiss-data. Off by default so the
+# standard sandbox keeps the smallest egress surface.
+swiss_domains=(
+    # resw: Swiss GTFS feed, geocoding, OSM extract
+    "data.opentransportdata.swiss"
+    "opentransportdata.swiss"
+    "api3.geo.admin.ch"
+    "planet.osm.ch"
+    # The feed permalink 302s to presigned R2 storage, which serves the actual
+    # zip. A wildcard is impossible here and also unnecessary: ipset matches on
+    # IP, every *.eu.r2 name resolves to one anycast pool and the apex plus all
+    # other regions to a second, so these two entries cover any account id.
+    "83025b28472d6aa2bf5ae59f3724aa78.eu.r2.cloudflarestorage.com"
+    "r2.cloudflarestorage.com"
+    # resw tax: ESTV tax calculator API - Steuerfuesse, tarifs and deductions
+    # under /delegate/ost-integration/v1/lg-proxy/operation/c3b67379_ESTV/.
+    # The first name CNAMEs to the vendor host steuerrechner.ti8m.ch, so both
+    # resolve to 62.12.132.13 and the second entry is a no-op unless ESTV
+    # re-points the alias.
+    "swisstaxcalculator.estv.admin.ch"
+    "steuerrechner.ti8m.ch"
+    # resw, non-blocking: OJP journey planner, bulk geo, older feeds, spec PDF
+    "api.opentransportdata.swiss"
+    "data.geo.admin.ch"
+    "archive.opentransportdata.swiss"
+    "www.oev-info.ch"
+)
+
+if [[ "$SWISS_DATA" == true ]]; then
+    echo "Enabling --swiss-data hosts (${#swiss_domains[@]} entries)"
+    domains+=("${swiss_domains[@]}")
+fi
+
+for domain in "${domains[@]}"; do
     echo "Resolving $domain..."
     # CDN aliases (api3.geo.admin.ch is CloudFront, 60s TTL) hand out a rotating
     # subset of edge IPs, and this resolution is pinned for the container's
@@ -185,4 +216,19 @@ if ! curl --connect-timeout 5 https://api.github.com/zen >/dev/null 2>&1; then
     exit 1
 else
     echo "Firewall verification passed - able to reach https://api.github.com as expected"
+fi
+
+# Report on the opt-in group without failing the launch: these are third-party
+# hosts, and an outage at one of them must not stop the sandbox from starting.
+# Bare curl (no -f) succeeds on any HTTP response, 403 included, so this asks
+# only "did bytes come back" - which is what a missing allowlist entry breaks.
+if [[ "$SWISS_DATA" == true ]]; then
+    echo "Checking --swiss-data hosts (informational, does not fail the launch)..."
+    for domain in "${swiss_domains[@]}"; do
+        if curl -s -o /dev/null --connect-timeout 5 --max-time 8 "https://$domain/"; then
+            echo "  ok          $domain"
+        else
+            echo "  unreachable $domain"
+        fi
+    done
 fi

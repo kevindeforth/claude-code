@@ -6,6 +6,9 @@ chmod +x run-sandbox.sh
 
 # Subsequent launches — skip the build, just run:
 ./run-sandbox.sh
+
+# Add the opt-in Swiss data hosts (see below):
+./run-sandbox.sh --swiss-data
 ```
 
 The run script starts the firewall and the Docker daemon automatically
@@ -17,6 +20,15 @@ Test the firewall:
 curl --connect-timeout 5 https://api.github.com/zen   # should succeed
 curl --connect-timeout 5 https://example.com          # should be blocked
 ```
+
+`--swiss-data` adds the hosts the `resw` project needs: the GTFS feed
+(`data.opentransportdata.swiss` and the R2 storage its permalink redirects to),
+geodata (`api3.geo.admin.ch`, `data.geo.admin.ch`, `planet.osm.ch`) and the ESTV
+tax calculator API (`swisstaxcalculator.estv.admin.ch`). Off by default, so
+plain launches keep the smaller egress surface. With the flag on, the firewall
+prints a reachability line per host at startup; it is informational and never
+fails the launch. The flag is a `run-sandbox.sh` option only — the
+`devcontainer.json` path never enables the group.
 
 ## Docker (docker-in-docker)
 
