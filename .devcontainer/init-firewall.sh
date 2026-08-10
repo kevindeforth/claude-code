@@ -123,6 +123,25 @@ swiss_domains=(
     "data.geo.admin.ch"
     "archive.opentransportdata.swiss"
     "www.oev-info.ch"
+    # resw: for-sale property listings, incl. lat/lon, so the commute and tax
+    # scoring can run on real properties without geocoding each address. Unlike
+    # the open-data hosts above these portals publish no API, so the data comes
+    # from the JSON their own front ends consume, which their terms very likely
+    # disallow - read-only and rate-limited, but worth knowing it is here.
+    #
+    # Both immoscout names CNAME to cdn.cloudflare.net and answer on the same
+    # pair of shared Cloudflare edges, so api.immoscout24.ch contributes no
+    # address that www does not, and either entry admits whatever else lives on
+    # those edges. Narrowing to the three names would mean matching on TLS SNI,
+    # which an ipset of destination IPs cannot express - that needs an egress
+    # CONNECT proxy instead.
+    #
+    # IPv4 only, as everywhere here: www.newhome.ch also publishes AAAA records,
+    # but the container has no global IPv6 address and no default v6 route, so
+    # nothing can reach them whatever the allowlist says.
+    "www.immoscout24.ch"
+    "api.immoscout24.ch"
+    "www.newhome.ch"
 )
 
 if [[ "$SWISS_DATA" == true ]]; then
@@ -222,6 +241,8 @@ fi
 # hosts, and an outage at one of them must not stop the sandbox from starting.
 # Bare curl (no -f) succeeds on any HTTP response, 403 included, so this asks
 # only "did bytes come back" - which is what a missing allowlist entry breaks.
+# A 403 from a listing host therefore means the allowlist is doing its job and
+# the site is refusing the client, which is a different problem.
 if [[ "$SWISS_DATA" == true ]]; then
     echo "Checking --swiss-data hosts (informational, does not fail the launch)..."
     for domain in "${swiss_domains[@]}"; do
