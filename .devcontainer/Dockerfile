@@ -1,4 +1,6 @@
-FROM node:20
+# trixie (Debian 13, glibc 2.41) rather than bookworm (2.36): the near-sandbox
+# artifacts the e2e suites run need GLIBC_2.38/2.39, and bookworm cannot load them.
+FROM node:20-trixie
 
 ARG TZ
 ENV TZ="$TZ"
@@ -101,12 +103,12 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH=/usr/local/cargo/bin:$PATH
 
-# 1.97.0 matches near/mpc rust-toolchain.toml; 1.87.0 kept for repos still
+# 1.97.1 matches near/mpc rust-toolchain.toml; 1.87.0 kept for repos still
 # pinned lower. Other pins download on demand via rustup — static.rust-lang.org
 # is on the firewall allowlist.
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
     sh -s -- -y --no-modify-path \
-        --default-toolchain 1.97.0 \
+        --default-toolchain 1.97.1 \
         --component rustfmt,clippy,rust-analyzer,rust-src \
         --target wasm32-unknown-unknown && \
     /usr/local/cargo/bin/rustup toolchain install 1.87.0 \
@@ -184,8 +186,8 @@ RUN cargo binstall -y \
     lychee@0.24.2 \
     near-cli-rs@0.25.1
 
-# cargo-make's prebuilt gnu binary needs a newer glibc than bookworm ships;
-# the musl build runs anywhere
+# The musl build of cargo-make runs whatever the base image's glibc is; kept after
+# the move to trixie, whose glibc the prebuilt gnu binary would now satisfy anyway.
 RUN cargo binstall -y --targets "$(uname -m)-unknown-linux-musl" cargo-make@0.37.24
 
 # Version tracks near/mpc nix/cargo-near.nix. Prebuilt binary from the GitHub
@@ -196,31 +198,66 @@ RUN ARCH=$(uname -m) && \
       "https://github.com/near/cargo-near/releases/download/cargo-near-v${CARGO_NEAR_VERSION}/cargo-near-${ARCH}-unknown-linux-gnu.tar.gz" \
       | tar -xz -C /usr/local/cargo/bin --strip-components=1 "cargo-near-${ARCH}-unknown-linux-gnu/cargo-near"
 
-# Pre-fetch the near-sandbox binary that near-workspaces pulls from S3 the first
-# time a sandbox test runs. The runtime firewall blocks S3, but `docker build`
-# has open network, so fetch it here and point NEAR_SANDBOX_BIN_PATH at it (that
-# var short-circuits near-sandbox's download when it names an existing file).
-# 2.12.0 = near-sandbox 0.3.11's DEFAULT_NEAR_SANDBOX_VERSION (nearcore v2.12.0),
-# which near/mpc's near-workspaces 0.22.4 requests on its default path — bump
-# both together if mpc's near-workspaces pin moves. URL scheme mirrors
-# near-sandbox-rs src/runner/mod.rs::bin_url.
-ARG NEAR_SANDBOX_VERSION=2.12.0
+# Pre-fetch the near-sandbox binaries that near-workspaces pulls from S3 the first
+# time a sandbox test runs. The runtime firewall blocks S3, but `docker build` has
+# open network, so fetch them here.
+#
+# One directory per version, rather than one binary: near-sandbox 0.3.14 caches a
+# downloaded version under its own $OUT_DIR — inside the consuming workspace's
+# target/, since near-workspaces does not enable the crate's global_install feature
+# — so the image cannot pre-seed that cache. NEAR_SANDBOX_BIN_PATH is the only
+# mechanism left, and it is returned in place of the version the tests request
+# rather than checked against it (src/runner/mod.rs::check_for_version), so a
+# single baked binary would silently run every suite against the wrong nearcore.
+# The zshenv resolver below picks the directory matching the mounted repo instead.
+#
+# Versions track near/mpc DEFAULT_SANDBOX_VERSION (crates/test-utils/src/lib.rs),
+# which its scripts/check-sandbox-image-version.sh holds equal to the workspace's
+# nearcore tag. URL scheme mirrors near-sandbox-rs src/runner/mod.rs::bin_url.
+ARG NEAR_SANDBOX_VERSIONS="2.13.2 2.13.3"
 USER root
+# curl writes to a file rather than piping into tar: RUN runs under sh, which has
+# no pipefail, so a truncated transfer would otherwise go unnoticed. The retries
+# cover the mid-stream drops this artifact is prone to. Running --version at the
+# end of each iteration fails the build on a glibc too old to load the binary,
+# instead of leaving that to surface as every e2e test dying in cluster startup.
 RUN case "$(uname -m)" in \
       x86_64) NS_PLATFORM=Linux-x86_64 ;; \
       aarch64) NS_PLATFORM=Linux-aarch64 ;; \
       *) echo "unsupported arch $(uname -m) for near-sandbox" >&2; exit 1 ;; \
     esac && \
-    mkdir -p /opt/near-sandbox /tmp/ns && \
-    curl -fL --proto '=https' --tlsv1.2 -sSf \
-      "https://s3-us-west-1.amazonaws.com/build.nearprotocol.com/nearcore/${NS_PLATFORM}/${NEAR_SANDBOX_VERSION}/near-sandbox.tar.gz" \
-      | tar -xz -C /tmp/ns && \
-    find /tmp/ns -type f -name near-sandbox -exec install -m 0755 {} /opt/near-sandbox/near-sandbox \; && \
-    rm -rf /tmp/ns && \
-    test -x /opt/near-sandbox/near-sandbox
+    for NS_VERSION in ${NEAR_SANDBOX_VERSIONS}; do \
+      mkdir -p "/opt/near-sandbox/${NS_VERSION}" /tmp/ns && \
+      curl -fL --proto '=https' --tlsv1.2 -sS \
+        --retry 5 --retry-all-errors --retry-delay 5 \
+        -o /tmp/ns/near-sandbox.tar.gz \
+        "https://s3-us-west-1.amazonaws.com/build.nearprotocol.com/nearcore/${NS_PLATFORM}/${NS_VERSION}/near-sandbox.tar.gz" && \
+      tar -xzf /tmp/ns/near-sandbox.tar.gz -C /tmp/ns && \
+      find /tmp/ns -type f -name near-sandbox \
+        -exec install -m 0755 {} "/opt/near-sandbox/${NS_VERSION}/near-sandbox" \; && \
+      rm -rf /tmp/ns && \
+      "/opt/near-sandbox/${NS_VERSION}/near-sandbox" --version || exit 1; \
+    done
+
+# Resolve NEAR_SANDBOX_BIN_PATH per shell from the mounted repo's own pin. No match
+# leaves it unset, which sends the crate to its (firewall-blocked) S3 download and
+# fails loudly — the point being that a wrong binary here passes for a right one.
+# Quoted heredoc: this must reach zshenv unexpanded, unlike the block above.
+RUN cat >> /etc/zsh/zshenv <<'EOF'
+
+# near-sandbox binary matching the mounted repo's DEFAULT_SANDBOX_VERSION
+if [ -r /workspace/crates/test-utils/src/lib.rs ]; then
+  _ns_v=$(sed -n 's/^pub const DEFAULT_SANDBOX_VERSION[^"]*"\([^"]*\)".*/\1/p' \
+            /workspace/crates/test-utils/src/lib.rs | head -1)
+  if [ -n "$_ns_v" ] && [ -x "/opt/near-sandbox/$_ns_v/near-sandbox" ]; then
+    export NEAR_SANDBOX_BIN_PATH="/opt/near-sandbox/$_ns_v/near-sandbox"
+  elif [ -n "$_ns_v" ]; then
+    print -u2 "WARN: repo wants near-sandbox $_ns_v, not baked into this image (have: $(ls /opt/near-sandbox | tr '\n' ' '))"
+  fi
+  unset _ns_v
+fi
+EOF
 USER node
-# near-workspaces/near-sandbox read this at test time and skip the S3 download.
-ENV NEAR_SANDBOX_BIN_PATH=/opt/near-sandbox/near-sandbox
 
 # Python linter
 RUN pip3 install --break-system-packages ruff
