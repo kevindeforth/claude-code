@@ -142,6 +142,29 @@ swiss_domains=(
     "www.immoscout24.ch"
     "api.immoscout24.ch"
     "www.newhome.ch"
+    # resw, probe: whether a listing source exists that is readable at all. The
+    # two portals above answer non-browser requests with a Cloudflare interactive
+    # challenge, so only the browser-assisted path still works there, and
+    # api.immoscout24.ch turned out to front an S3 bucket rather than an API.
+    # Comparis aggregates the major portals; the four agency sites test whether
+    # small agencies publish schema.org RealEstateListing data carrying
+    # Place.geo coordinates, which one parser could then read across many sites.
+    # ~20-40 requests answer that. robots.txt is read first on each host, and a
+    # host that disallows the paths gets dropped rather than worked around.
+    #
+    # No CDN in front of these, so each address belongs to the site rather than
+    # to a shared edge - but three are multi-tenant hosting (walde on dnh.net,
+    # privera on Infomaniak, wincasa on an ewcs pool) whose addresses still admit
+    # whatever else answers there. comparis.ch, api.comparis.ch and en.comparis.ch
+    # all resolve to the www address and so need no entry; naming them would only
+    # risk widening this quietly if comparis later re-pointed one. www.walde.ch
+    # is a CNAME to its apex, and www.comparis.ch publishes an AAAA that is
+    # unreachable here for the same reason as newhome's.
+    "www.comparis.ch"
+    "www.ginesta.ch"
+    "www.walde.ch"
+    "www.privera.ch"
+    "www.wincasa.ch"
 )
 
 if [[ "$SWISS_DATA" == true ]]; then
