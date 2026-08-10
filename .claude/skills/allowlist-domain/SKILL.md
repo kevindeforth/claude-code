@@ -157,3 +157,8 @@ Key anchors in `.devcontainer/init-firewall.sh` (grep rather than trusting line 
 
 - **`scripts/probe-hosts.sh`** — DNS, resolution-pipeline, reverse-DNS and reachability report
   for one or more hosts. Run before editing and again before rebuilding.
+
+### Related
+
+- **`update-sandbox-image`** skill — the image side, including the rebuild that applies an
+  allowlist edit and what can be verified without one.
