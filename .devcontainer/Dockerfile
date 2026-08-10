@@ -191,12 +191,21 @@ RUN cargo binstall -y \
 RUN cargo binstall -y --targets "$(uname -m)-unknown-linux-musl" cargo-make@0.37.24
 
 # Version tracks near/mpc nix/cargo-near.nix. Prebuilt binary from the GitHub
-# release keeps the image build off cargo-near's own MSRV.
+# release keeps the image build off cargo-near's own MSRV. Downloaded to a file
+# rather than piped into tar, since RUN runs under sh and has no pipefail: a
+# truncated transfer would otherwise extract a partial binary and still succeed.
+# --version at the end is what actually proves the result runs.
 ARG CARGO_NEAR_VERSION=0.22.0
 RUN ARCH=$(uname -m) && \
-    curl -L --proto '=https' --tlsv1.2 -sSf \
-      "https://github.com/near/cargo-near/releases/download/cargo-near-v${CARGO_NEAR_VERSION}/cargo-near-${ARCH}-unknown-linux-gnu.tar.gz" \
-      | tar -xz -C /usr/local/cargo/bin --strip-components=1 "cargo-near-${ARCH}-unknown-linux-gnu/cargo-near"
+    mkdir -p /tmp/cn && \
+    curl -fL --proto '=https' --tlsv1.2 -sS \
+      --retry 5 --retry-all-errors --retry-delay 5 \
+      -o /tmp/cn/cargo-near.tar.gz \
+      "https://github.com/near/cargo-near/releases/download/cargo-near-v${CARGO_NEAR_VERSION}/cargo-near-${ARCH}-unknown-linux-gnu.tar.gz" && \
+    tar -xzf /tmp/cn/cargo-near.tar.gz -C /usr/local/cargo/bin --strip-components=1 \
+      "cargo-near-${ARCH}-unknown-linux-gnu/cargo-near" && \
+    rm -rf /tmp/cn && \
+    cargo-near --version
 
 # Pre-fetch the near-sandbox binaries that near-workspaces pulls from S3 the first
 # time a sandbox test runs. The runtime firewall blocks S3, but `docker build` has
