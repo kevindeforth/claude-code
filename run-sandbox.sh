@@ -70,6 +70,7 @@ docker run --rm -it \
     -e CLAUDE_CONFIG_DIR="/home/node/.claude" \
     -e POWERLEVEL9K_DISABLE_GITSTATUS="true" \
     -e GH_TOKEN="$(cat ~/.config/claude-sandbox/gh-token 2>/dev/null || true)" \
+    -e GH_READ_TOKEN="$(cat ~/.config/claude-sandbox/gh-read-token 2>/dev/null || true)" \
     -v "$PWD":/workspace \
     -v claude-code-config-test:/home/node/.claude \
     -v claude-code-local-test:/home/node/.local \
